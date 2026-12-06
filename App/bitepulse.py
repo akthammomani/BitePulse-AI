@@ -14,45 +14,20 @@ import plotly.express as px
 import plotly.graph_objects as go
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, VideoProcessorBase
 
-import logging
-import sys
-
-
 from aioice import Candidate
 from ipaddress import ip_address
 
-# Prevent public TURN relays from pairing
-# with private or non-public IP addresses.
+# Prevent a public TURN relay from attempting to reach private network IPs.
 if not hasattr(Candidate, "_bitepulse_original_can_pair_with"):
-
-    Candidate._bitepulse_original_can_pair_with = (
-        Candidate.can_pair_with
-    )
+    Candidate._bitepulse_original_can_pair_with = Candidate.can_pair_with
 
     def public_turn_can_pair_with(self, other):
-
-        if self.type == "relay":
-            if not ip_address(other.host).is_global:
-                print(
-                    f"Skipping invalid TURN candidate: {other.host}",
-                    flush=True
-                )
-                return False
-
+        if self.type == "relay" and not ip_address(other.host).is_global:
+            return False
         return self._bitepulse_original_can_pair_with(other)
 
     Candidate.can_pair_with = public_turn_can_pair_with
 
-
-# Log ICE candidate-pair outcomes, without dumping SDP or TURN credentials.
-ice_logger = logging.getLogger("aioice.ice")
-ice_logger.setLevel(logging.INFO)
-if not any(getattr(h, "_bitepulse_ice_handler", False) for h in ice_logger.handlers):
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(logging.Formatter("ICE: %(message)s"))
-    handler._bitepulse_ice_handler = True
-    ice_logger.addHandler(handler)
-ice_logger.propagate = False
 
 # ---------------------------
 # Video/analysis parameters
@@ -192,21 +167,8 @@ class BiteSession:
 # ---------------------------
 # Video processor
 # ---------------------------
-class CameraOnlyProcessor(VideoProcessorBase):
-    """Return the received camera frames without running MediaPipe."""
-    def __init__(self):
-        self.received_frame = False
-
-    def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
-        if not self.received_frame:
-            self.received_frame = True
-            print("VIDEO: First camera-only frame received", flush=True)
-        return frame
-
-
 class BitePulseProcessor(VideoProcessorBase):
     def __init__(self):
-        self.received_frame = False
         self.pose = mp_pose.Pose(static_image_mode=False)
         self.face_mesh = mp_face.FaceMesh(static_image_mode=False, max_num_faces=1, refine_landmarks=True)
         self.session = BiteSession()
@@ -268,9 +230,6 @@ class BitePulseProcessor(VideoProcessorBase):
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         try:
-            if not self.received_frame:
-                self.received_frame = True
-                print("VIDEO: First BitePulse frame received", flush=True)
             img = frame.to_ndarray(format="bgr24")
             h, w, _ = img.shape
             img = cv2.flip(img, 1)
@@ -523,7 +482,7 @@ st.markdown(
 
 st.write('---')
 
-force_turn = False # True prev. 
+force_turn = False
 cfg = build_rtc_config(force_turn)
 
 
@@ -532,16 +491,10 @@ left_col, right_col = st.columns([4, 6])
 
 with left_col:
     st.subheader("Live Analysis")
-    camera_only = st.checkbox(
-        "Camera-only connection test (no AI processing)",
-        value=False,
-        help="Stop the camera before switching modes."
-    )
-
     webrtc_ctx = webrtc_streamer(
-        key="bitepulse-camera-test" if camera_only else "bitepulse-live-intake",
+        key="bitepulse-live-intake",
         mode=WebRtcMode.SENDRECV,
-        video_processor_factory=CameraOnlyProcessor if camera_only else BitePulseProcessor,
+        video_processor_factory=BitePulseProcessor,
         media_stream_constraints={
             "video": True,        
             "audio": False,
@@ -563,28 +516,6 @@ with left_col:
         },
     )
 
-    # Read real aiortc peer states, not nonexistent frontend state fields.
-    @st.fragment(run_every=1)
-    def show_connection_status():
-        worker = webrtc_ctx._get_worker()
-        pc = getattr(worker, "pc", None)
-        if pc is None:
-            st.caption("WebRTC: waiting for peer connection")
-            return
-
-        status = (pc.iceConnectionState, pc.connectionState, pc.signalingState)
-        if getattr(pc, "_bitepulse_last_status", None) != status:
-            pc._bitepulse_last_status = status
-            print(
-                f"WEBRTC: ICE={status[0]}, connection={status[1]}, "
-                f"signaling={status[2]}", flush=True
-            )
-        st.caption(
-            f"WebRTC: ICE={status[0]} | Connection={status[1]} | "
-            f"Signaling={status[2]}"
-        )
-
-    show_connection_status()
 
 with right_col:
     st.subheader("Session Statistics")
@@ -636,10 +567,6 @@ with right_col:
 # Refresh only statistics, never the whole WebRTC component.
 @st.fragment(run_every=0.5 if webrtc_ctx.state.playing else None)
 def update_dashboard():
-    if camera_only:
-        st.info("Camera-only connection test: AI analysis is disabled.")
-        return
-
     vp = webrtc_ctx.video_processor
     summary = None
     session_ref = None
