@@ -14,6 +14,31 @@ import plotly.express as px
 import plotly.graph_objects as go
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, VideoProcessorBase
 
+from aioice.turn import TurnClientMixin
+from aioice.stun import TransactionFailed
+
+if not hasattr(TurnClientMixin, "_original_channel_bind"):
+
+    TurnClientMixin._original_channel_bind = (
+        TurnClientMixin.channel_bind
+    )
+
+    async def debug_channel_bind(self, channel, addr):
+        print(f"TURN binding attempt: {addr}", flush=True)
+
+        try:
+            result = await self._original_channel_bind(
+                channel, addr
+            )
+            print(f"TURN binding SUCCESS: {addr}", flush=True)
+            return result
+
+        except TransactionFailed as e:
+            print(f"TURN binding FAILED: {addr} | {e}", flush=True)
+            raise
+
+    TurnClientMixin.channel_bind = debug_channel_bind
+
 # ---------------------------
 # Video/analysis parameters
 # ---------------------------
