@@ -1,12 +1,12 @@
-streamlit
-tornado
-streamlit-webrtc>=0.47.0
-aiortc>=1.6.0
-av>=10.0.0
-mediapipe==0.10.9
-numpy
-pandas
-plotly
-opencv-python-headless
-protobuf<4.25.0
+streamlit==1.51.0
+tornado==6.5.10
+streamlit-webrtc==0.79.1
+aiortc==1.15.0
+av==17.1.0
+mediapipe==0.10.21
+numpy==1.26.4
+pandas==2.2.3
+plotly==6.3.0
+opencv-contrib-python==4.11.0.86
+protobuf==4.25.9
 
