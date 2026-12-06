@@ -470,8 +470,24 @@ st.markdown(
 
 st.write('---')
 
-force_turn = False # True prev. 
-cfg = build_rtc_config(force_turn)
+#force_turn = False # True prev. 
+#cfg = build_rtc_config(force_turn)
+ice_servers = get_cloudflare_ice_servers(
+    st.secrets["CLOUDFLARE_TURN_KEY_ID"],
+    st.secrets["CLOUDFLARE_TURN_KEY_API_TOKEN"]
+)
+
+# Prioritize TURN over TLS on port 443
+for server in ice_servers:
+    if isinstance(server["urls"], list):
+        server["urls"] = sorted(
+            server["urls"],
+            key=lambda url: url !=
+            "turns:turn.cloudflare.com:443?transport=tcp"
+        )
+
+cfg = {"iceServers": ice_servers}
+
 # 40/60 layout
 left_col, right_col = st.columns([4, 6])
 
@@ -486,13 +502,7 @@ with left_col:
             "video": True,        
             "audio": False,
         },
-        #rtc_configuration=cfg, #old
-        frontend_rtc_configuration=cfg,
-        server_rtc_configuration={
-            "iceServers": [
-                {"urls": "stun:stun.l.google.com:19302"}
-            ]
-        },
+        rtc_configuration=cfg, #old
         async_processing=True,
         video_html_attrs={
             "style": {
