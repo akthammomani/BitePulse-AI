@@ -474,6 +474,74 @@ force_turn = False # True prev.
 cfg = build_rtc_config(force_turn)
 
 
+import asyncio
+from aioice.turn import TurnClientUdpProtocol
+
+async def test_turn():
+    loop = asyncio.get_running_loop()
+    turn = st.secrets["turn"]
+
+    server = ("global.relay.metered.ca", 443)
+    transport = None
+    protocol = None
+    stage = "Connection"
+
+    try:
+        transport, protocol = await asyncio.wait_for(
+            loop.create_datagram_endpoint(
+                lambda: TurnClientUdpProtocol(
+                    server=server,
+                    username=turn["username"],
+                    password=turn["credential"],
+                    lifetime=60,
+                    channel_refresh_time=30,
+                ),
+                remote_addr=server,
+            ),
+            timeout=10,
+        )
+
+        stage = "TURN allocation"
+        address = await asyncio.wait_for(
+            protocol.connect(), timeout=10
+        )
+
+        stage = "TURN channel binding"
+        peer = await loop.getaddrinfo(
+            "stun.l.google.com", 19302,
+            family=2,
+            type=2
+        )
+
+        await asyncio.wait_for(
+            protocol.channel_bind(
+                0x4000, peer[0][4]
+            ),
+            timeout=10,
+        )
+
+        return f"SUCCESS: Allocation and channel binding passed. Relay: {address}"
+
+    except Exception as e:
+        return f"FAILED at {stage}: {type(e).__name__}: {e}"
+
+    finally:
+        if protocol and protocol.relayed_address:
+            try:
+                await asyncio.wait_for(
+                    protocol.delete(), timeout=2
+                )
+            except Exception:
+                pass
+
+        if transport:
+            transport.close()
+
+
+if st.button("Test TURN Connection"):
+    st.write(asyncio.run(test_turn()))
+
+
 # 40/60 layout
 left_col, right_col = st.columns([4, 6])
 
