@@ -17,6 +17,33 @@ from streamlit_webrtc import webrtc_streamer, WebRtcMode, VideoProcessorBase
 from aioice.turn import TurnClientMixin
 from aioice.stun import TransactionFailed
 
+
+from aioice import Candidate
+from ipaddress import ip_address
+
+# Prevent public TURN relays from pairing
+# with private or non-public IP addresses.
+if not hasattr(Candidate, "_bitepulse_original_can_pair_with"):
+
+    Candidate._bitepulse_original_can_pair_with = (
+        Candidate.can_pair_with
+    )
+
+    def public_turn_can_pair_with(self, other):
+
+        if self.type == "relay":
+            if not ip_address(other.host).is_global:
+                print(
+                    f"Skipping invalid TURN candidate: {other.host}",
+                    flush=True
+                )
+                return False
+
+        return self._bitepulse_original_can_pair_with(other)
+
+    Candidate.can_pair_with = public_turn_can_pair_with
+
+
 if not hasattr(TurnClientMixin, "_original_channel_bind"):
 
     TurnClientMixin._original_channel_bind = (
