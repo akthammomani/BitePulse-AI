@@ -31,7 +31,7 @@ def build_rtc_config(force_turn: bool) -> dict:
     """
     turn = st.secrets.get("turn", {})
     # Prefer TLS 443 first, then TCP:80
-    urls = [u for u in [turn.get("url_tcp1"), turn.get("url_tcp2")] if u]
+    urls = [u for u in [turn.get("url_tcp2"), turn.get("url_tcp1")] if u]
     has_turn = bool(urls and turn.get("username") and turn.get("credential"))
 
     if force_turn and has_turn:
@@ -470,23 +470,9 @@ st.markdown(
 
 st.write('---')
 
-#force_turn = False # True prev. 
-#cfg = build_rtc_config(force_turn)
-ice_servers = get_cloudflare_ice_servers(
-    st.secrets["CLOUDFLARE_TURN_KEY_ID"],
-    st.secrets["CLOUDFLARE_TURN_KEY_API_TOKEN"]
-)
+force_turn = False # True prev. 
+cfg = build_rtc_config(force_turn)
 
-# Prioritize TURN over TLS on port 443
-for server in ice_servers:
-    if isinstance(server["urls"], list):
-        server["urls"] = sorted(
-            server["urls"],
-            key=lambda url: url !=
-            "turns:turn.cloudflare.com:443?transport=tcp"
-        )
-
-cfg = {"iceServers": ice_servers}
 
 # 40/60 layout
 left_col, right_col = st.columns([4, 6])
