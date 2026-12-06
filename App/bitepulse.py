@@ -486,7 +486,13 @@ with left_col:
             "video": True,        
             "audio": False,
         },
-        rtc_configuration=cfg,
+        #rtc_configuration=cfg, #old
+        frontend_rtc_configuration=cfg,
+        server_rtc_configuration={
+            "iceServers": [
+                {"urls": "stun:stun.l.google.com:19302"}
+            ]
+        },
         async_processing=True,
         video_html_attrs={
             "style": {
