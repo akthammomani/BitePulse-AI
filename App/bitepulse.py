@@ -14,8 +14,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, VideoProcessorBase
 
-from aioice.turn import TurnClientMixin
-from aioice.stun import TransactionFailed
+import logging
+import sys
 
 
 from aioice import Candidate
@@ -44,27 +44,15 @@ if not hasattr(Candidate, "_bitepulse_original_can_pair_with"):
     Candidate.can_pair_with = public_turn_can_pair_with
 
 
-if not hasattr(TurnClientMixin, "_original_channel_bind"):
-
-    TurnClientMixin._original_channel_bind = (
-        TurnClientMixin.channel_bind
-    )
-
-    async def debug_channel_bind(self, channel, addr):
-        print(f"TURN binding attempt: {addr}", flush=True)
-
-        try:
-            result = await self._original_channel_bind(
-                channel, addr
-            )
-            print(f"TURN binding SUCCESS: {addr}", flush=True)
-            return result
-
-        except TransactionFailed as e:
-            print(f"TURN binding FAILED: {addr} | {e}", flush=True)
-            raise
-
-    TurnClientMixin.channel_bind = debug_channel_bind
+# Log ICE candidate-pair outcomes, without dumping SDP or TURN credentials.
+ice_logger = logging.getLogger("aioice.ice")
+ice_logger.setLevel(logging.INFO)
+if not any(getattr(h, "_bitepulse_ice_handler", False) for h in ice_logger.handlers):
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("ICE: %(message)s"))
+    handler._bitepulse_ice_handler = True
+    ice_logger.addHandler(handler)
+ice_logger.propagate = False
 
 # ---------------------------
 # Video/analysis parameters
@@ -82,7 +70,7 @@ def build_rtc_config(force_turn: bool) -> dict:
     Otherwise -> STUN + (optional) TURN.
     """
     turn = st.secrets.get("turn", {})
-    # Prefer TLS 443 first, then TCP:80
+    # Preserve the tested TURN URL order from Streamlit secrets.
     urls = [u for u in [turn.get("url_tcp2"), turn.get("url_tcp1")] if u]
     has_turn = bool(urls and turn.get("username") and turn.get("credential"))
 
@@ -110,12 +98,6 @@ def build_rtc_config(force_turn: bool) -> dict:
             "credential": turn["credential"],
         })
     return {"iceServers": ice_servers}
-
-def _safe_rerun():
-    if hasattr(st, "rerun"):
-        st.rerun()
-    elif hasattr(st, "experimental_rerun"):
-        st.experimental_rerun()
 
 def draw_text_with_outline(img, text, x, y, font_scale, color, thickness=2):
     cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 0, 0), thickness + 2)
@@ -210,8 +192,21 @@ class BiteSession:
 # ---------------------------
 # Video processor
 # ---------------------------
+class CameraOnlyProcessor(VideoProcessorBase):
+    """Return the received camera frames without running MediaPipe."""
+    def __init__(self):
+        self.received_frame = False
+
+    def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
+        if not self.received_frame:
+            self.received_frame = True
+            print("VIDEO: First camera-only frame received", flush=True)
+        return frame
+
+
 class BitePulseProcessor(VideoProcessorBase):
     def __init__(self):
+        self.received_frame = False
         self.pose = mp_pose.Pose(static_image_mode=False)
         self.face_mesh = mp_face.FaceMesh(static_image_mode=False, max_num_faces=1, refine_landmarks=True)
         self.session = BiteSession()
@@ -273,6 +268,9 @@ class BitePulseProcessor(VideoProcessorBase):
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         try:
+            if not self.received_frame:
+                self.received_frame = True
+                print("VIDEO: First BitePulse frame received", flush=True)
             img = frame.to_ndarray(format="bgr24")
             h, w, _ = img.shape
             img = cv2.flip(img, 1)
@@ -346,7 +344,10 @@ class BitePulseProcessor(VideoProcessorBase):
             if min_dist is not None:
                 draw_text_with_outline(vis, f"Dist: {int(min_dist)} px", 20, 200, 0.6, (200, 200, 200), 2)
 
-            return av.VideoFrame.from_ndarray(vis, format="bgr24")
+            output = av.VideoFrame.from_ndarray(vis, format="bgr24")
+            output.pts = frame.pts
+            output.time_base = frame.time_base
+            return output
         except Exception as e:
             print(f"Error in recv: {e}")
             return frame
@@ -526,89 +527,26 @@ force_turn = False # True prev.
 cfg = build_rtc_config(force_turn)
 
 
-import asyncio
-from aioice.turn import TurnClientUdpProtocol
-
-async def test_turn():
-    loop = asyncio.get_running_loop()
-    turn = st.secrets["turn"]
-
-    server = ("global.relay.metered.ca", 443)
-    transport = None
-    protocol = None
-    stage = "Connection"
-
-    try:
-        transport, protocol = await asyncio.wait_for(
-            loop.create_datagram_endpoint(
-                lambda: TurnClientUdpProtocol(
-                    server=server,
-                    username=turn["username"],
-                    password=turn["credential"],
-                    lifetime=60,
-                    channel_refresh_time=30,
-                ),
-                remote_addr=server,
-            ),
-            timeout=10,
-        )
-
-        stage = "TURN allocation"
-        address = await asyncio.wait_for(
-            protocol.connect(), timeout=10
-        )
-
-        stage = "TURN channel binding"
-        peer = await loop.getaddrinfo(
-            "stun.l.google.com", 19302,
-            family=2,
-            type=2
-        )
-
-        await asyncio.wait_for(
-            protocol.channel_bind(
-                0x4000, peer[0][4]
-            ),
-            timeout=10,
-        )
-
-        return f"SUCCESS: Allocation and channel binding passed. Relay: {address}"
-
-    except Exception as e:
-        return f"FAILED at {stage}: {type(e).__name__}: {e}"
-
-    finally:
-        if protocol and protocol.relayed_address:
-            try:
-                await asyncio.wait_for(
-                    protocol.delete(), timeout=2
-                )
-            except Exception:
-                pass
-
-        if transport:
-            transport.close()
-
-
-if st.button("Test TURN Connection"):
-    st.write(asyncio.run(test_turn()))
-
-
 # 40/60 layout
 left_col, right_col = st.columns([4, 6])
 
 with left_col:
     st.subheader("Live Analysis")
+    camera_only = st.checkbox(
+        "Camera-only connection test (no AI processing)",
+        value=False,
+        help="Stop the camera before switching modes."
+    )
 
     webrtc_ctx = webrtc_streamer(
-        key="bitepulse-live-intake",
+        key="bitepulse-camera-test" if camera_only else "bitepulse-live-intake",
         mode=WebRtcMode.SENDRECV,
-        video_processor_factory=BitePulseProcessor,
+        video_processor_factory=CameraOnlyProcessor if camera_only else BitePulseProcessor,
         media_stream_constraints={
             "video": True,        
             "audio": False,
         },
-        rtc_configuration=cfg, #old
+        rtc_configuration=cfg,
         async_processing=True,
         video_html_attrs={
             "style": {
@@ -620,22 +558,36 @@ with left_col:
             },
             "controls": False,
             "autoPlay": True,
+            "muted": True,
+            "playsInline": True,
         },
     )
 
-    # ICE status banner
-    state = getattr(webrtc_ctx, "state", None)
-    ice_state = getattr(state, "ice_connection_state", None)
-    if ice_state in ("failed", "disconnected", "closed"):
-        st.error(f"ICE state: {ice_state}. Keep 'Force TURN' on and verify Secrets.")
-    elif ice_state in ("checking", "new"):
-        st.warning(f"ICE state: {ice_state} (negotiating...)")
-    elif ice_state == "connected":
-        st.success("ICE state: connected")
+    # Read real aiortc peer states, not nonexistent frontend state fields.
+    @st.fragment(run_every=1)
+    def show_connection_status():
+        worker = webrtc_ctx._get_worker()
+        pc = getattr(worker, "pc", None)
+        if pc is None:
+            st.caption("WebRTC: waiting for peer connection")
+            return
+
+        status = (pc.iceConnectionState, pc.connectionState, pc.signalingState)
+        if getattr(pc, "_bitepulse_last_status", None) != status:
+            pc._bitepulse_last_status = status
+            print(
+                f"WEBRTC: ICE={status[0]}, connection={status[1]}, "
+                f"signaling={status[2]}", flush=True
+            )
+        st.caption(
+            f"WebRTC: ICE={status[0]} | Connection={status[1]} | "
+            f"Signaling={status[2]}"
+        )
+
+    show_connection_status()
 
 with right_col:
     st.subheader("Session Statistics")
-    right_placeholder = st.empty()
 
     def _kpi(label: str, value: str, sub: Optional[str] = None):
         sub_html = f'<div class="kpi-sub">{sub}</div>' if sub else ""
@@ -651,7 +603,7 @@ with right_col:
         )
 
     def render_dashboard(summary: Optional[Dict[str, Any]], session: Optional[BiteSession]):
-        with right_placeholder.container():
+        with st.container():
             col_a, col_b = st.columns(2)
             if not summary or "bites" not in summary:
                 with col_a:
@@ -681,28 +633,32 @@ with right_col:
             st.markdown('<div class="section-subtitle">Charts</div>', unsafe_allow_html=True)
             render_bite_tabs(summary, session if session else BiteSession())
 
-# Data pump
-vp = getattr(webrtc_ctx, "video_processor", None)
-summary = None
-session_ref = None
-if vp is not None:
-    with vp.lock:
-        summary = dict(vp.summary) if vp.summary is not None else None
-        session_ref = vp.session
+# Refresh only statistics, never the whole WebRTC component.
+@st.fragment(run_every=0.5 if webrtc_ctx.state.playing else None)
+def update_dashboard():
+    if camera_only:
+        st.info("Camera-only connection test: AI analysis is disabled.")
+        return
 
-if "last_summary" not in st.session_state:
-    st.session_state["last_summary"] = None
+    vp = webrtc_ctx.video_processor
+    summary = None
+    session_ref = None
+    if vp is not None:
+        with vp.lock:
+            summary = dict(vp.summary) if vp.summary is not None else None
+            session_ref = vp.session
 
-summary_to_show = summary or st.session_state.get("last_summary")
-with right_col:
+    if "last_summary" not in st.session_state:
+        st.session_state["last_summary"] = None
+
+    summary_to_show = summary or st.session_state.get("last_summary")
     render_dashboard(summary_to_show, session_ref)
-if summary:
-    st.session_state["last_summary"] = summary
+    if summary:
+        st.session_state["last_summary"] = summary
 
-if getattr(getattr(webrtc_ctx, "state", None), "playing", False):
-    time.sleep(0.2)
-    _safe_rerun()
 
+with right_col:
+    update_dashboard()
 
 
 null9_0, row9_1, row9_2 = st.columns((0.02, 5, 0.05))
