@@ -31,7 +31,7 @@ def build_rtc_config(force_turn: bool) -> dict:
     """
     turn = st.secrets.get("turn", {})
     # Prefer TLS 443 first, then TCP:80
-    urls = [u for u in [turn.get("url_tcp2"), turn.get("url_tcp1")] if u]
+    urls = [u for u in [turn.get("url_tcp1"), turn.get("url_tcp2")] if u]
     has_turn = bool(urls and turn.get("username") and turn.get("credential"))
 
     if force_turn and has_turn:
