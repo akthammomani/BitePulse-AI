@@ -470,7 +470,7 @@ st.markdown(
 
 st.write('---')
 
-force_turn = True 
+force_turn = False # True prev. 
 cfg = build_rtc_config(force_turn)
 # 40/60 layout
 left_col, right_col = st.columns([4, 6])
